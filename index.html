@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARAM: Mayhem augments</title>
+<style>
+  /* Nimbus Sans: URW's free Helvetica. Loaded for everyone so it looks the same on every computer. */
+  @font-face { font-family: "Helv"; font-weight: 400; font-display: swap; src: url("https://cdn.jsdelivr.net/gh/ArtifexSoftware/urw-base35-fonts@20200910/fonts/NimbusSans-Regular.otf") format("opentype"); }
+  @font-face { font-family: "Helv"; font-weight: 700; font-display: swap; src: url("https://cdn.jsdelivr.net/gh/ArtifexSoftware/urw-base35-fonts@20200910/fonts/NimbusSans-Bold.otf") format("opentype"); }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { position: relative; font: 400 15px/1.6 Helv, Arial, sans-serif; color: #adadac; -webkit-font-smoothing: antialiased; }
+  canvas { position: absolute; inset: 0; display: block; }
+  .card { position: absolute; margin: 0; padding: 0; border: 0; background: none; cursor: grab; touch-action: pan-y; outline: none; -webkit-tap-highlight-color: transparent; border-radius: 20px; }
+  .card.drag { cursor: grabbing; }
+  body.tabbing .card:focus-visible { outline: 1px solid #888; outline-offset: 10px; }
+  #notes { position: absolute; left: 0; right: 0; bottom: 0; height: 112px; pointer-events: none; }
+  .note, #hint { position: absolute; left: 50%; top: 14px; width: min(740px, calc(100% - 40px)); transform: translate(-50%, 8px); opacity: 0; text-align: center; transition: opacity .3s, transform .3s; }
+  .note.on, #hint.on { opacity: 1; transform: translate(-50%, 0); }
+  .note::before { content: ""; display: block; width: 20px; height: 3px; background: #fff; margin: 0 auto 14px; }
+  .note p { margin: 0; text-wrap: balance; }
+  #hint { font-size: 13px; color: #8a8a89; padding-top: 14px; }
+  #dots { position: absolute; left: 0; right: 0; bottom: 4px; display: none; justify-content: center; }
+  body.single #dots { display: flex; }
+  body.single #notes { height: 204px; }
+  #dots button { width: 44px; height: 36px; border: 0; background: none; padding: 0; display: grid; place-items: center; cursor: pointer; }
+  #dots button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #555; }
+  #dots button[aria-current=true]::before { background: #d23639; }
+  .fallback { padding: 24px; }
+  @media (prefers-reduced-motion: reduce) { .note, #hint { transition: none; } }
+</style>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }</script>
+</head>
+<body>
+<div id="notes" aria-live="polite"><div id="hint" class="on"></div></div>
+<div id="dots"></div>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------------------------------------------------------------- content
+   *asterisks* mark the highlighted words in a tooltip. tier: 'gold' | 'prismatic' | 'silver' */
+const CARDS = [
+  { name: 'Tank Engine', tier: 'gold', emblem: 'tank',
+    text: 'Scoring a champion takedown generates a stack, stacking infinitely. For each stack, increase your *maximum health* and *size* by *5%*. Lose 65% of stacks on death.',
+    note: 'Tank Engine was the first augment I ever made, originally one of the most popular augments in Arena before it found its home as one of the most popular augments in Mayhem.' },
+  { name: 'Prom Queen', tier: 'prismatic', emblem: 'tiara',
+    text: 'Automatically cast *The Quickness*, empowering you to break into a captivating sprint for 6 seconds. While empowered, you gain *ghosting* and *50% bonus movement speed*, and enemies you collide with become *charmed* for 1.5 seconds (35 second cooldown). A sparkly tiara will descend upon you 2.5 seconds before the effect activates.',
+    note: 'I wanted to push myself to make a flashy, executionally-demanding augment for playmakers. I also like sparkles.' },
+  { name: 'Sonata', tier: 'gold', emblem: 'sonata',
+    text: 'Alternate between automatically casting *Aria of Perseverance* and *Song of Celerity*.',
+    note: 'As a retired Sona main, I wanted to provide exciting options for prosocial players to set up their friends for big plays.' },
+  { name: 'Cheating', tier: 'gold', emblem: 'recall',
+    text: 'Your *Recall* is now functional and is upgraded to *Empowered Recall*. Additionally, you no longer lose the ability to *purchase items* from the shop after exiting the shop area, and the fountain will now provide *healing* and *resource restoration* for you.',
+    note: 'One of the first Mayhem-specific augments ever created that really felt like it broke the game.' },
+];
+const TIERS = {
+  gold:      { stops: ['#ffe9bd', '#f0c582', '#c98d45', '#e9bd78', '#b77a3a'], glow: '#d8913c', edge: ['#fff0c8', '#ffcf78', '#ffa63d', '#ffcf78', '#ff9a30'], hi: '#f2c98a', dim: '#8a7350', metal: .85, rough: .30, irid: 0 },
+  prismatic: { stops: ['#f6d9f7', '#eef0cf', '#a9dcea', '#a98bf0', '#d3a2e0'], glow: '#9a6cf0', edge: ['#ffc4f4', '#fff3c4', '#8fe9ff', '#a57dff', '#ff9bec'], hi: '#cdb6ff', dim: '#7f74a6', metal: .45, rough: .24, irid: 1 },
+  silver:    { stops: ['#ffffff', '#cfd6dc', '#8d98a3', '#c5ced6', '#7e8994'], glow: '#8ea3b5', edge: ['#ffffff', '#cfe6ff', '#9cc4ee', '#dcecff', '#9cc4ee'], hi: '#d5e0ea', dim: '#3c444c', metal: .85, rough: .30, irid: 0 },
+};
+
+const BW = 240, BH = 480;                       // card size in design units
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const touch = matchMedia('(hover: none)').matches;
+
+/* ---------------------------------------------------------------- DOM: real buttons on top of the 3D cards */
+const notes = document.getElementById('notes'), hint = document.getElementById('hint'), dots = document.getElementById('dots');
+hint.textContent = touch ? 'Tap a card for commentary. Drag to rotate.' : 'Hover over a card for commentary. Drag to rotate.';
+CARDS.forEach((c, i) => {
+  c.el = Object.assign(document.createElement('button'), { className: 'card', type: 'button' });
+  c.el.setAttribute('aria-label', `${c.name}. ${c.text.replaceAll('*', '')}`);
+  document.body.insertBefore(c.el, notes);
+  c.noteEl = Object.assign(document.createElement('div'), { className: 'note' });
+  c.noteEl.append(Object.assign(document.createElement('p'), { textContent: c.note }));
+  notes.append(c.noteEl);
+  c.dot = document.createElement('button'); c.dot.type = 'button'; c.dot.setAttribute('aria-label', 'Show ' + c.name);
+  c.dot.onclick = () => { current = i; activate(i); };
+  dots.append(c.dot);
+});
+
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'low-power' }); }
+catch (e) {                                     // no WebGL: still show every word
+  document.body.innerHTML = '<div class="fallback"></div>';
+  for (const c of CARDS) { const p = document.createElement('p'); p.textContent = `${c.name}: ${c.text.replaceAll('*', '')} ${c.note}`; document.body.firstChild.append(p); }
+  document.body.style.overflow = 'auto'; throw e;
+}
+document.body.prepend(renderer.domElement);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.setClearColor(0x000000, 1);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, 1, 100, 6000);
+
+/* ---------------------------------------------------------------- studio reflections */
+{
+  const s = new THREE.Scene(); s.background = new THREE.Color(.05, .05, .06);
+  const box = (x, y, z, w, h, c, k) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(k), side: 2 }));
+    m.position.set(x, y, z); m.lookAt(0, 0, 0); s.add(m);
+  };
+  box(0, 9, 3, 12, 4, '#ffffff', 9); box(-8, 2, 6, 3, 9, '#fff4e6', 9); box(8, 1, 6, 2.5, 9, '#e6efff', 7);
+  box(0, -7, 6, 10, 2, '#ffffff', 2); box(-6, 3, -8, 3, 8, '#ffffff', 7); box(6, 3, -8, 3, 8, '#ffffff', 7); box(0, 1, 12, 5, 3, '#ffffff', 2);
+  const p = new THREE.PMREMGenerator(renderer); scene.environment = p.fromScene(s, .02).texture; p.dispose();
+}
+
+/* ---------------------------------------------------------------- shapes */
+const rr = (T, w, h, r) => {
+  const p = new T(), x = -w / 2, y = -h / 2;
+  p.moveTo(x + r, y); p.lineTo(x + w - r, y); p.absarc(x + w - r, y + r, r, -Math.PI / 2, 0);
+  p.lineTo(x + w, y + h - r); p.absarc(x + w - r, y + h - r, r, 0, Math.PI / 2);
+  p.lineTo(x + r, y + h); p.absarc(x + r, y + h - r, r, Math.PI / 2, Math.PI);
+  p.lineTo(x, y + r); p.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5); return p;
+};
+const poly = (pts, T = THREE.Shape) => { const s = new T(); pts.forEach((p, i) => i ? s.lineTo(...p) : s.moveTo(...p)); s.closePath(); return s; };
+const D = Math.PI / 180;
+const arc = (r0, r1, a0, a1) => { const s = new THREE.Shape(); s.absarc(0, 0, r1, a0 * D, a1 * D, false); s.absarc(0, 0, r0, a1 * D, a0 * D, true); s.closePath(); return s; };
+const disc = (x, y, r, T = THREE.Shape) => { const s = new T(); s.absarc(x, y, r, 0, Math.PI * 2); return s; };
+const plus = (x, y, r, t) => poly([[-t, -r], [t, -r], [t, -t], [r, -t], [r, t], [t, t], [t, r], [-t, r], [-t, t], [-r, t], [-r, -t], [-t, -t]].map(([a, b]) => [a + x, b + y]));
+const ext = (shapes, depth, bevel = 1, seg = 3, curve = 24) => new THREE.ExtrudeGeometry(shapes, { depth, bevelEnabled: bevel > 0, bevelSize: bevel, bevelThickness: bevel, bevelOffset: -bevel, bevelSegments: seg, curveSegments: curve });
+
+function tint(geo, stops, diag = 0) {           // rarity gradient baked into the vertices
+  geo.computeBoundingBox(); const b = geo.boundingBox, P = geo.attributes.position, C = new Float32Array(P.count * 3);
+  const cs = stops.map(s => new THREE.Color(s)), c = new THREE.Color();
+  for (let i = 0; i < P.count; i++) {
+    let t = 1 - (P.getY(i) - b.min.y) / (b.max.y - b.min.y); t = t * (1 - diag) + diag * (P.getX(i) - b.min.x) / (b.max.x - b.min.x);
+    t = Math.min(.9999, Math.max(0, t)) * (cs.length - 1); const k = Math.floor(t);
+    c.copy(cs[k]).lerp(cs[k + 1], t - k); c.toArray(C, i * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(C, 3)); return geo;
+}
+
+/* ---------------------------------------------------------------- printed faces */
+function drawFace(c, scale) {
+  const t = TIERS[c.tier], cv = document.createElement('canvas'); cv.width = Math.round(BW * scale); cv.height = Math.round(BH * scale);
+  const g = cv.getContext('2d'); g.scale(cv.width / BW, cv.height / BH);
+  g.fillStyle = '#010304'; g.fillRect(0, 0, BW, BH);
+  const v = g.createRadialGradient(BW / 2, 92, 10, BW / 2, 92, 150); v.addColorStop(0, t.glow + '3a'); v.addColorStop(1, t.glow + '00');
+  g.fillStyle = v; g.fillRect(0, 0, BW, BH);
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  g.fillStyle = '#f4ecdc'; g.font = '700 23px Helv, Arial, sans-serif'; g.fillText(c.name, BW / 2, 172);
+  const ln = g.createLinearGradient(70, 0, BW - 70, 0); ln.addColorStop(0, t.hi + '00'); ln.addColorStop(.5, t.hi); ln.addColorStop(1, t.hi + '00');
+  g.fillStyle = ln; g.fillRect(70, 184, BW - 140, 1);
+  // tooltip: wrap word by word, keeping highlight colours
+  const size = 14.6, lead = 18.8, max = 201; g.font = `400 ${size}px Helv, Arial, sans-serif`;
+  const words = []; c.text.split('*').forEach((part, i) => part.split(/(\s+)/).forEach(w => { if (w) words.push({ w, hi: i % 2 === 1 }); }));
+  const lines = [[]]; let width = 0, chunk = [], cw = 0;
+  const flush = () => { if (!chunk.length) return; if (width + cw > max && lines.at(-1).length) { lines.push([]); width = 0; } lines.at(-1).push(...chunk); width += cw; chunk = []; cw = 0; };
+  for (const x of words) {
+    x.m = g.measureText(x.w).width;
+    if (/^\s+$/.test(x.w)) { flush(); if (lines.at(-1).length) { lines.at(-1).push({ w: ' ', m: g.measureText(' ').width }); width += lines.at(-1).at(-1).m; } }
+    else { chunk.push(x); cw += x.m; }
+  }
+  flush(); g.textAlign = 'left';
+  lines.forEach((l, i) => {
+    while (l.length && l.at(-1).w === ' ') l.pop();
+    let x = (BW - l.reduce((s, k) => s + k.m, 0)) / 2; const y = 209 + i * lead;
+    for (const k of l) { g.fillStyle = k.hi ? t.hi : '#ece6d8'; g.fillText(k.w, x, y); x += k.m; }
+  });
+  c.textBottom = 209 + (lines.length - 1) * lead;
+  return cv;
+}
+function drawBack(c, scale) {
+  const t = TIERS[c.tier], cv = document.createElement('canvas'); cv.width = Math.round(BW * scale); cv.height = Math.round(BH * scale);
+  const g = cv.getContext('2d'); g.scale(cv.width / BW, cv.height / BH);
+  g.fillStyle = '#010304'; g.fillRect(0, 0, BW, BH); g.translate(BW / 2, BH / 2);
+  const v = g.createRadialGradient(0, 0, 5, 0, 0, 170); v.addColorStop(0, t.glow + 'aa'); v.addColorStop(1, t.glow + '00'); g.fillStyle = v; g.fillRect(-BW / 2, -BH / 2, BW, BH);
+  g.strokeStyle = t.hi; g.lineJoin = 'miter'; g.shadowColor = t.edge[2]; g.shadowBlur = 9 * scale;
+  const hex = (r, w, a) => { g.globalAlpha = a; g.lineWidth = w; g.beginPath(); for (let i = 0; i < 6; i++) g[i ? 'lineTo' : 'moveTo'](r * Math.cos((i * 60 + 30) * D), r * Math.sin((i * 60 + 30) * D)); g.closePath(); g.stroke(); };
+  hex(74, 2.5, .9); hex(62, 1, .5); hex(34, 2.5, .9);
+  for (let i = 0; i < 6; i++) { g.save(); g.rotate((i * 60 + 30) * D); g.globalAlpha = .7; g.lineWidth = 1.5; g.beginPath(); g.moveTo(34, 0); g.lineTo(62, 0); g.stroke(); g.restore(); }
+  g.globalAlpha = .35; g.lineWidth = 1; for (const s of [-1, 1]) { g.beginPath(); g.moveTo(0, s * 74); g.lineTo(0, s * 178); g.stroke(); g.globalAlpha = .8; g.fillStyle = t.hi; g.save(); g.translate(0, s * 128); g.rotate(45 * D); g.fillRect(-4, -4, 8, 8); g.restore(); g.globalAlpha = .35; }
+  g.globalAlpha = 1; g.save(); g.rotate(45 * D); g.fillStyle = t.hi; g.fillRect(-7, -7, 14, 14); g.restore();
+  return cv;
+}
+function haloMaterial(edge) {                   // soft light around the card's current silhouette
+  return new THREE.ShaderMaterial({
+    blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, toneMapped: false,
+    uniforms: { b: { value: new THREE.Vector2(BW / 2, BH / 2) }, k: { value: 0 }, c: { value: edge.map(s => new THREE.Color().setStyle(s, THREE.LinearSRGBColorSpace)) } },
+    vertexShader: 'varying vec2 p; void main() { p = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+    fragmentShader: `varying vec2 p; uniform vec2 b; uniform float k; uniform vec3 c[5];
+      void main() {
+        float r = min(22., b.x); vec2 q = abs(p) - b + r; float d = max(0., length(max(q, 0.)) + min(max(q.x, q.y), 0.) - r);
+        float t = clamp(.5 - p.y / ${BH}., 0., .999) * 4.; vec3 col = c[4];
+        for (int i = 0; i < 4; i++) if (t >= float(i) && t < float(i + 1)) col = mix(c[i], c[i + 1], t - float(i));
+        float g = (.5 * exp(-d / 5.) + .38 * exp(-d / 24.)) * smoothstep(118., 50., d);
+        gl_FragColor = vec4(pow(col, vec3(1.35)) * g * k, 1.);
+      }` });
+}
+const starTexture = (() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d'); g.translate(32, 32);
+  const r = g.createRadialGradient(0, 0, 0, 0, 0, 14); r.addColorStop(0, '#fff'); r.addColorStop(1, '#fff0'); g.fillStyle = r; g.fillRect(-32, -32, 64, 64);
+  g.fillStyle = '#fff'; g.beginPath(); for (let i = 0; i < 8; i++) { const a = i * 45 * D, q = i % 2 ? 4 : 30; g.lineTo(q * Math.cos(a), q * Math.sin(a)); } g.fill();
+  return new THREE.CanvasTexture(cv);
+})();
+
+/* ---------------------------------------------------------------- emblems (about 100 units across, centred) */
+function emblem(kind, bright, dim) {
+  const G = new THREE.Group(), add = (shapes, mat, z, depth, bevel = 1.1) => {
+    const g = ext(shapes, depth, bevel); if (mat.vertexColors) tint(g, mat.userData.stops, .35);
+    const m = new THREE.Mesh(g, mat); m.position.z = z; G.add(m); return m;
+  };
+  if (kind === 'tank') {
+    const ring = [122, 158, 194, 230].map(a => arc(37, 46, a, a + 24)); ring.push(arc(37, 46, 266, 360));
+    add(ring, dim, 0, 4); add([poly([[37, -.5], [46, -.5], [46, 30], [37, 30]]), poly([[28, 29], [55, 29], [41.5, 46]])], dim, 0, 4);
+    const P = [[-26, 21], [-13, 27], [0, 23], [13, 27], [26, 21], [23, -6], [0, -30], [-23, -6]], s = poly(P);
+    s.holes.push(poly(P.map(([x, y]) => [x * .56, y * .56 + .5]).reverse(), THREE.Path));
+    G.userData.core = add([s], bright, 5, 7, 1.6);
+  } else if (kind === 'tiara') {
+    const pts = []; for (let i = 0; i < 12; i++) for (const [a, r] of [[-8, 42], [-6.5, 51], [6.5, 51], [8, 42]]) pts.push([r * Math.cos((i * 30 + a) * D), r * Math.sin((i * 30 + a) * D)]);
+    const gear = poly(pts); gear.holes.push(disc(0, 0, 35, THREE.Path)); G.userData.spin = add([gear], dim, 0, 4);
+    const top = [[-29, 6], [-20, -3], [-15, 14], [-7, 1], [0, 25], [7, 1], [15, 14], [20, -3], [29, 6]];
+    const bot = []; for (let i = 0; i <= 12; i++) { const x = 24 - 48 * i / 12; bot.push([x, -19 - 4 * (1 - (x / 24) ** 2)]); }
+    const core = new THREE.Group(); G.add(core); G.userData.core = core;
+    const t = add([poly([...top.slice().reverse(), ...bot.slice().reverse()])], bright, 5, 5, 1.2); core.add(t);
+    const gem = new THREE.MeshPhysicalMaterial({ color: '#ff9fd8', emissive: '#c23a92', emissiveIntensity: .5, roughness: .08, metalness: .1, iridescence: 1 });
+    for (const [x, y, r] of [[-29, 9, 3.2], [-15, 18, 3.6], [0, 30, 4.8], [15, 18, 3.6], [29, 9, 3.2], [0, -9, 5], [-13, -11, 2.8], [13, -11, 2.8]]) {
+      const o = new THREE.Mesh(new THREE.OctahedronGeometry(r), gem); o.scale.y = 1.25; o.position.set(x, y, y < 0 ? 11.5 : 8.5); core.add(o);
+    }
+  } else if (kind === 'sonata') {
+    add([arc(42, 47, 70, 105), arc(41, 47, 150, 212), arc(41, 47, -32, 22)], dim, 0, 4);
+    const e = new THREE.Shape(); e.absellipse(0, -40, 34, 7, 0, Math.PI * 2); const h = new THREE.Path(); h.absellipse(0, -39, 25, 3.6, 0, Math.PI * 2); e.holes.push(h); add([e], dim, 0, 4);
+    G.userData.pulse = [add([plus(-33, 31, 7.5, 2.4)], dim.clone(), 2, 4, .6), add([plus(35, 33, 10, 3.2)], dim.clone(), 2, 4, .6)];
+    const bust = (x, y, k) => { const b = new THREE.Shape(); b.moveTo(x - 16 * k, y - 21 * k); b.bezierCurveTo(x - 16 * k, y - 2 * k, x - 8 * k, y - 3 * k, x, y - 3 * k); b.bezierCurveTo(x + 8 * k, y - 3 * k, x + 16 * k, y - 2 * k, x + 16 * k, y - 21 * k); b.closePath(); return [b, disc(x, y + 9 * k, 9 * k)]; };
+    G.userData.duo = [add(bust(-13, -8, 1), bright, 9, 6, 1.6), add(bust(14, 13, .9), bright, 4, 6, 1.6)];
+  } else {
+    G.userData.spin = add([arc(38, 47, 118, 418), poly([[42.5 * Math.cos(118 * D) + 17, 42.5 * Math.sin(118 * D) + 8], [42.5 * Math.cos(118 * D) - 1, 42.5 * Math.sin(118 * D) - 15], [42.5 * Math.cos(118 * D) - 6, 42.5 * Math.sin(118 * D) + 13]].reverse())], dim, 0, 4);
+    const s = poly([[-17, -21], [17, -21], [17, 1], [26, 1], [0, 27], [-26, 1], [-17, 1]]);
+    s.holes.push(poly([[-6, -14], [-6, -1], [0, 5], [6, -1], [6, -14]], THREE.Path)); G.userData.core = add([s], bright, 5, 7, 1.6);
+  }
+  return G;
+}
+
+/* ---------------------------------------------------------------- assemble */
+const FRAME = (() => { const s = rr(THREE.Shape, BW, BH, 22); s.holes.push(rr(THREE.Path, BW - 24, BH - 24, 11)); return s; })();
+function panelGeo() {                           // rounded panel with 0..1 UVs for the printed faces
+  const g = new THREE.ShapeGeometry(rr(THREE.Shape, BW - 20, BH - 20, 13), 12), P = g.attributes.position, U = g.attributes.uv;
+  for (let i = 0; i < P.count; i++) U.setXY(i, P.getX(i) / BW + .5, P.getY(i) / BH + .5); return g;
+}
+for (const c of CARDS) {
+  const t = TIERS[c.tier], g = c.g = new THREE.Group(), body = new THREE.Group(); g.add(body); scene.add(g);
+  const metal = new THREE.MeshPhysicalMaterial({ vertexColors: true, metalness: t.metal, roughness: t.rough, iridescence: t.irid, iridescenceIOR: 1.6, iridescenceThicknessRange: [200, 500], envMapIntensity: 1.1 });
+  metal.userData.stops = t.stops;
+  const dim = new THREE.MeshStandardMaterial({ color: t.dim, metalness: .4, roughness: .45, envMapIntensity: 1.1 });
+  // frame: subdivided vertically so the gradient has somewhere to live
+  const fg = tint(subdivideY(ext([FRAME], 9, 2.6, 4, 14), 30), t.stops); body.add(at(new THREE.Mesh(fg, metal), -7));
+  const core = new THREE.Mesh(ext([rr(THREE.Shape, BW - 20, BH - 20, 13)], 5, 0), new THREE.MeshStandardMaterial({ color: '#05070a', roughness: .5 })); body.add(at(core, -5));
+  c.face = new THREE.MeshStandardMaterial({ color: '#030506', roughness: .32, metalness: 0, emissive: '#fff', envMapIntensity: .16, toneMapped: false });
+  c.rear = c.face.clone();
+  body.add(at(new THREE.Mesh(panelGeo(), c.face), .3)); const bk = at(new THREE.Mesh(panelGeo(), c.rear), -5.3); bk.rotation.y = Math.PI; body.add(bk);
+  // corner brackets, front and back
+  const X = BW / 2 - 16, Y = BH / 2 - 16, bracket = poly([[X, Y], [X - 50, Y], [X - 46, Y - 3.5], [X - 19, Y - 3.5], [X - 3.5, Y - 19], [X - 3.5, Y - 58], [X, Y - 62]]);
+  const bm = new THREE.MeshStandardMaterial({ color: new THREE.Color(t.stops[3]).lerp(new THREE.Color('#000'), .5), metalness: .7, roughness: .35 });
+  for (const sx of [1, -1]) for (const sy of [1, -1]) {
+    const pts = bracket.getPoints().map(p => [p.x * sx, p.y * sy]); if (sx * sy < 0) pts.reverse();
+    const e = ext([poly(pts)], 1.6, .6, 2); body.add(at(new THREE.Mesh(e, bm), .4)); body.add(at(new THREE.Mesh(e, bm), -7.6));
+  }
+  c.em = emblem(c.emblem, metal, dim); c.em.position.set(0, 147, 7); c.em.scale.setScalar(.98); body.add(c.em);
+  // glowing edge: a lit band wrapped around the card's sides
+  const band = rr(THREE.Shape, BW + 1.4, BH + 1.4, 22.7); band.holes.push(rr(THREE.Path, BW - 2, BH - 2, 21));
+  c.edge = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, transparent: true, opacity: 0 });
+  body.add(at(new THREE.Mesh(tint(subdivideY(ext([band], 8.4, 0, 1, 14), 30), t.edge), c.edge), -6.7));
+  c.glow = new THREE.Mesh(new THREE.PlaneGeometry(BW + 240, BH + 240), haloMaterial(t.edge)); c.glow.renderOrder = -1; g.add(c.glow);
+  if (c.emblem === 'tiara') {
+    c.sparks = Array.from({ length: 16 }, () => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: starTexture, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0, color: ['#fff', '#ffd2f0', '#cfe6ff'][Math.random() * 3 | 0] })); s.userData = { t: Math.random() }; body.add(s); return s; });
+  }
+  Object.assign(c, { body, yaw: 0, pitch: 0, vy: 0, vp: 0, tx: 0, ty: 0, hover: 0, idle: 9, intro: calm ? 1 : 0, phase: Math.random() * 6 });
+}
+function at(m, z) { m.position.z = z; return m; }
+function subdivideY(g, step) {                  // split long triangles across horizontal bands
+  const P = g.attributes.position.array, N = g.attributes.normal.array, op = [], on = [];
+  const rec = (v, d) => {
+    let e = -1, L = step; for (let i = 0; i < 3; i++) { const l = Math.abs(v[i][1] - v[(i + 1) % 3][1]); if (l > L) { L = l; e = i; } }
+    if (e < 0 || d > 8) { for (const q of v) { op.push(q[0], q[1], q[2]); on.push(q[3], q[4], q[5]); } return; }
+    const a = v[e], b = v[(e + 1) % 3], c = v[(e + 2) % 3], m = a.map((x, i) => (x + b[i]) / 2); rec([a, m, c], d + 1); rec([m, b, c], d + 1);
+  };
+  for (let i = 0; i < P.length; i += 9) rec([0, 3, 6].map(k => [P[i + k], P[i + k + 1], P[i + k + 2], N[i + k], N[i + k + 1], N[i + k + 2]]), 0);
+  const r = new THREE.BufferGeometry(); r.setAttribute('position', new THREE.Float32BufferAttribute(op, 3)); r.setAttribute('normal', new THREE.Float32BufferAttribute(on, 3)); return r;
+}
+
+/* ---------------------------------------------------------------- layout: 1 world unit = 1 CSS pixel, so the text stays sharp */
+let W = 0, H = 0, S = 1, single = false, current = 0, slide = 0, printed = 0, fontsReady = false;
+function layout() {
+  W = innerWidth; H = innerHeight; if (!W || !H) return;
+  single = W < 640; document.body.classList.toggle('single', single);
+  const foot = single ? 204 : 108, pad = 22, gap = Math.min(52, W * .038);
+  const wByWidth = single ? W - 70 : (W - pad * 2 - gap * 3) / 4;
+  const cw = Math.max(60, Math.min(wByWidth, (H - foot - 72) * BW / BH, 300)); S = cw / BW;
+  const ch = BH * S, cy = (H - foot) / 2 + 4;
+  CARDS.forEach((c, i) => {
+    c.x = single ? 0 : (i - 1.5) * (cw + gap); c.y = H / 2 - cy;
+    Object.assign(c.el.style, { width: cw + 'px', height: ch + 'px', left: W / 2 + c.x - cw / 2 + 'px', top: cy - ch / 2 + 'px' });
+  });
+  const pr = Math.min(3, Math.max(2, devicePixelRatio)); renderer.setPixelRatio(pr); renderer.setSize(W, H);
+  const dist = 1700; camera.position.z = dist; camera.aspect = W / H; camera.fov = 2 * Math.atan(H / 2 / dist) / D; camera.updateProjectionMatrix();
+  const want = Math.min(4, S * pr * 1.09); if (fontsReady && Math.abs(want - printed) > .02) { printed = want; print(want); }
+  show();
+}
+function print(scale) {
+  for (const c of CARDS) for (const [m, fn] of [[c.face, drawFace], [c.rear, drawBack]]) {
+    m.emissiveMap?.dispose(); const t = new THREE.CanvasTexture(fn(c, scale)); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    m.emissiveMap = t; m.needsUpdate = true;
+  }
+}
+addEventListener('resize', layout);
+
+/* ---------------------------------------------------------------- interaction */
+let active = -1, off = 0;
+function show() {
+  const a = single ? current : active;
+  CARDS.forEach((c, i) => { c.noteEl.classList.toggle('on', i === a); c.noteEl.setAttribute('aria-hidden', i !== a); c.dot.setAttribute('aria-current', i === current); c.el.style.display = single && i !== current ? 'none' : ''; });
+  hint.classList.toggle('on', a < 0);
+}
+function activate(i) { clearTimeout(off); active = i; show(); }
+function release(i) { clearTimeout(off); off = setTimeout(() => { if (active === i) { active = -1; show(); } }, 160); }
+CARDS.forEach((c, i) => {
+  let drag = null; const el = c.el;
+  el.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') activate(i); });
+  el.addEventListener('pointerleave', e => { c.tx = c.ty = 0; if (e.pointerType === 'mouse' && !drag) release(i); });
+  el.addEventListener('pointerdown', e => { if (e.button) return; drag = { x: e.clientX, y: e.clientY, x0: e.clientX, t: e.timeStamp, moved: false, was: active === i }; el.setPointerCapture(e.pointerId); el.classList.add('drag'); c.vy = c.vp = 0; if (e.pointerType !== 'mouse') activate(i); });
+  el.addEventListener('pointermove', e => {
+    if (drag) {
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y, dt = Math.max(8, e.timeStamp - drag.t) / 1000;
+      if (Math.abs(e.clientX - drag.x0) > 5) drag.moved = true;
+      c.yaw += dx * .0105; c.vy = c.vy * .6 + dx * .0105 / dt * .4;
+      if (e.pointerType === 'mouse') c.pitch = Math.max(-.7, Math.min(.7, c.pitch + dy * .007));
+      Object.assign(drag, { x: e.clientX, y: e.clientY, t: e.timeStamp }); c.idle = 0; c.tx = c.ty = 0;
+    } else if (e.pointerType === 'mouse') { const r = el.getBoundingClientRect(); c.tx = (e.clientX - r.left) / r.width * 2 - 1; c.ty = (e.clientY - r.top) / r.height * 2 - 1; }
+  });
+  const up = e => { if (!drag) return; const d = drag; drag = null; el.classList.remove('drag'); c.idle = 0; if (e.timeStamp - d.t > 80) c.vy = 0; c.vy = Math.max(-14, Math.min(14, c.vy));
+    if (e.pointerType === 'mouse') { const r = el.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) release(i); }
+    else if (!d.moved && d.was && !single) release(i); };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  c.dragging = () => !!drag;
+  el.addEventListener('focus', () => { if (document.body.classList.contains('tabbing')) activate(i); });
+  el.addEventListener('blur', () => release(i));
+  el.addEventListener('keydown', e => { const k = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (k) { e.preventDefault(); c.vy += k * 4; c.idle = 0; } });
+});
+addEventListener('keydown', e => { if (e.key === 'Tab') document.body.classList.add('tabbing'); });
+addEventListener('keyup', e => { if (e.key === 'Tab') { document.body.classList.add('tabbing'); const i = CARDS.findIndex(c => c.el === document.activeElement); if (i >= 0) activate(i); } });
+addEventListener('pointerdown', () => document.body.classList.remove('tabbing'), true);
+
+/* ---------------------------------------------------------------- animate */
+const ease = t => 1 - (1 - t) ** 4, TAU = Math.PI * 2;
+let last = 0, time = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.05, (now - last) / 1000 || 0); last = now; time += dt;
+  slide += ((single ? current : 0) - slide) * (calm ? 1 : 1 - Math.exp(-dt * 9));
+  CARDS.forEach((c, i) => {
+    const on = active === i, k = 1 - Math.exp(-dt * 9), drag = c.dragging();
+    c.hover += ((on ? 1 : 0) - c.hover) * k; c.idle += dt;
+    if (!drag) {
+      c.yaw += c.vy * dt; c.vy *= Math.exp(-dt * 2.4);
+      if (c.idle > 1.1) { const home = Math.round(c.yaw / TAU) * TAU, s = 1 - Math.exp(-dt * 4); c.yaw += (home - c.yaw) * s; c.pitch += -c.pitch * s; c.vy *= 1 - s; }
+    }
+    c.lx = (c.lx || 0) + (c.tx - (c.lx || 0)) * k; c.ly = (c.ly || 0) + (c.ty - (c.ly || 0)) * k;
+    if (c.intro < 1) c.intro = Math.min(1, Math.max(0, c.intro + dt / 1.3 * (time > .15 + i * .13 ? 1 : 0)));
+    const q = ease(c.intro), sway = calm ? 0 : (1 - c.hover) * Math.sin(time * .7 + i * .9) * .13;
+    c.g.visible = c.intro > 0 && (!single || Math.abs(i - slide) < .98);
+    c.g.position.set(c.x + (single ? (i - slide) * W : 0), c.y - (1 - q) * 40, -7 * S + c.hover * 30);
+    c.g.scale.setScalar(S * (.86 + .14 * q) * (1 + .07 * c.hover));
+    c.body.rotation.set(c.pitch + c.ly * .07, c.yaw + sway + c.lx * .11 - (1 - q) * Math.PI * 1.5, 0);
+    const ry = c.body.rotation.y, rx = c.body.rotation.x, side = Math.abs(Math.sin(ry)), u0 = c.glow.material.uniforms;
+    // where the card's outline really lands on screen, perspective included
+    const z0 = camera.position.z, gs = c.g.scale.x, gx = c.g.position.x, gz = c.g.position.z; let lo = 1e9, hi = -1e9;
+    for (const x of [-BW / 2, BW / 2]) for (const z of [-9, 4]) { const X = (gx + gs * (x * Math.cos(ry) + z * Math.sin(ry))) * z0 / (z0 - gz - gs * (z * Math.cos(ry) - x * Math.sin(ry))); lo = Math.min(lo, X); hi = Math.max(hi, X); }
+    const per = z0 / (z0 - gz) * gs; c.glow.position.x = ((lo + hi) / 2 - gx * z0 / (z0 - gz)) / per;
+    u0.b.value.set((hi - lo) / 2 / per, BH / 2 * Math.cos(rx) + 7 * Math.abs(Math.sin(rx)));
+    u0.k.value = q * c.hover * (.9 + .3 * side);        // only while hovered; brighter as the edge turns toward you
+    c.edge.opacity = c.hover; c.edge.visible = c.hover > .01; c.glow.visible = c.hover > .01;
+    // small nods to what each augment does
+    const u = c.em.userData, h = c.hover;
+    c.em.position.z = 7 + h * 10;
+    if (calm) return;
+    if (c.emblem === 'tank') { c.stack = on ? Math.min(6, (c.stack || 0) + dt * 2) : 0; c.size = (c.size || 1) + (1 + Math.floor(c.stack) * .05 - (c.size || 1)) * k; u.core.scale.setScalar(c.size); }
+    if (u.spin) u.spin.rotation.z += dt * (c.emblem === 'recall' ? -1 : .5) * h * 1.4;
+    if (c.emblem === 'tiara') { u.core.position.y = Math.sin(time * 2.2) * 1.6 * h; for (const s of c.sparks) { const d = s.userData; d.t += dt * .55; if (d.t > 1 || d.x === undefined) { d.t %= 1; d.x = (Math.random() - .5) * 130; d.y = 122 + Math.random() * 75; d.z = 14 + Math.random() * 26; d.r = 7 + Math.random() * 11; } s.position.set(d.x, d.y - d.t * 26, d.z); s.scale.setScalar(d.r * Math.sin(d.t * Math.PI)); s.material.rotation = d.t; s.material.opacity = h * Math.sin(d.t * Math.PI); } }
+    if (u.duo) { const b = Math.sin(time * 3.2); u.duo[0].position.y = Math.max(0, b) * 4 * h; u.duo[1].position.y = Math.max(0, -b) * 4 * h; u.pulse[0].material.emissive.set('#3fd07a').multiplyScalar(Math.max(0, b) * h); u.pulse[1].material.emissive.set('#d06fd8').multiplyScalar(Math.max(0, -b) * h); }
+  });
+  renderer.render(scene, camera);
+}
+layout();
+Promise.race([Promise.all([document.fonts.load('700 23px Helv'), document.fonts.load('400 14px Helv')]), new Promise(r => setTimeout(r, 3000))])
+  .catch(() => {}).then(() => { fontsReady = true; layout(); requestAnimationFrame(frame); });
+document.fonts.addEventListener?.('loadingdone', () => { if (fontsReady && printed) print(printed); });
+
+</script>
+</body>
+</html>
